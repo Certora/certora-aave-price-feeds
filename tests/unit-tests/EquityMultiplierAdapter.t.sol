@@ -100,9 +100,6 @@ contract EquityMultiplierAdapterTest is Test {
     module.setReverts(true);
     assertEq(adapter.latestAnswer(), SHARE);
     module.setReverts(false);
-    vm.mockCallRevert(address(module), abi.encodeCall(module.flagged, (token)), '');
-    assertEq(adapter.latestAnswer(), SHARE);
-    vm.clearMockedCalls();
     module.setMultiplier(0);
     assertEq(adapter.latestAnswer(), SHARE);
 

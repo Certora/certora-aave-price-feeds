@@ -20,31 +20,82 @@ interface IEquityMultiplierAdapter {
     string description;
   }
 
+  /**
+   * @notice A dividend gate
+   * @param step Largest rise of m over A the gate admits, 18 decimals
+   * @param openedAt When the gate opened, kept after it closes for the gap check
+   * @param expiresAt When anyone may close it, 0 when closed
+   */
+  struct Gate {
+    uint256 step;
+    uint256 openedAt;
+    uint256 expiresAt;
+  }
+
+  /**
+   * @notice A split hold. It lasts until released, cancelled or overridden
+   * @param at Hold start, 0 when none
+   * @param releaseAfter Earliest release time
+   * @param k Expected split ratio, m = A × k at release, 18 decimals
+   * @param heldShare Share price cached at the hold start, 0 until snapshotted
+   */
+  struct Hold {
+    uint256 at;
+    uint256 releaseAfter;
+    uint256 k;
+    uint256 heldShare;
+  }
+
+  /// @notice A changed from oldAccepted to newAccepted
   event AcceptedUpdated(uint256 oldAccepted, uint256 newAccepted);
+  /// @notice A dividend gate opened, admitting m up to A × (1 + step) until closed
   event GateOpened(uint256 step, uint256 expiresAt);
+  /// @notice The gate closed, with A now at accepted
   event GateClosed(uint256 accepted);
+  /// @notice A hold was scheduled or started from `at`, releasable from releaseAfter once m = A × k
   event HoldScheduled(uint256 at, uint256 releaseAfter, uint256 k);
+  /// @notice The held share price was cached
   event HoldSnapshotted(uint256 heldShare);
+  /// @notice The hold ended with A = accepted
   event HoldReleased(uint256 accepted);
+  /// @notice The Council cancelled the hold, A unchanged
   event HoldCancelled();
 
+  /// @notice A constructor address is zero
   error ZeroAddress();
+  /// @notice The issuer's multiplier is zero at deploy
   error InvalidMultiplier();
+  /// @notice The share feed returned zero or less
   error InvalidSharePrice();
+  /// @notice Gate step, expiry or max step out of bounds
   error InvalidGate();
+  /// @notice Hold times or k out of bounds
   error InvalidHold();
+  /// @notice The issuer flag is on
   error IssuerFlagged();
+  /// @notice hold() called with the flag off and m inside the step
   error HoldNotTriggered();
+  /// @notice The issuer module reverted or returned m = 0
   error IssuerUnreadable();
+  /// @notice A gate is already open
   error GateAlreadyOpen();
+  /// @notice Less than MIN_GATE_GAP since the last gate opened
   error GateTooSoon();
+  /// @notice No gate is open
   error NoGate();
+  /// @notice A hold is already scheduled or in force
   error HoldAlreadyScheduled();
+  /// @notice No hold is scheduled
   error NoHold();
+  /// @notice The hold has not started, or its release time has not passed
   error TooEarly();
+  /// @notice The held share price is already cached
   error AlreadySnapshotted();
+  /// @notice No share round at or before the hold start in the current feed phase
   error HeldShareUnavailable();
+  /// @notice At release, m is not A × k within tolerance and one dividend step
   error MultiplierMismatch(uint256 m, uint256 expected);
+  /// @notice At release, share × m is more than the release band away from the held price
   error PriceOutsideBand(uint256 newPrice, uint256 heldPrice);
 
   /// @notice Share price × A, or the held share price × A during a hold

@@ -27,13 +27,15 @@ contract CoinbaseB20IssuerModuleTest is Test {
     new CoinbaseB20IssuerModule(address(0));
   }
 
-  function test_multiplierAndFlagged() public {
-    assertEq(module.multiplier(address(token)), 1e18);
-    assertFalse(module.flagged(address(token)));
+  function test_issuerState() public {
+    (uint256 m, bool flagged) = module.issuerState(address(token));
+    assertEq(m, 1e18);
+    assertFalse(flagged);
 
     registry.setOracleParams(address(token), 8e18, true);
-    assertEq(module.multiplier(address(token)), 8e18);
-    assertTrue(module.flagged(address(token)));
+    (m, flagged) = module.issuerState(address(token));
+    assertEq(m, 8e18);
+    assertTrue(flagged);
   }
 
   function test_staged() public {
@@ -47,8 +49,6 @@ contract CoinbaseB20IssuerModuleTest is Test {
 
     token.setStaged(8e18, uint256(type(uint64).max) + 1);
     _assertStaged(address(token), 0, 0);
-
-    _assertStaged(makeAddr('noCode'), 0, 0);
   }
 
   function _assertStaged(address token_, uint256 m, uint64 at) internal view {

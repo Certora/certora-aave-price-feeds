@@ -3,6 +3,7 @@ pragma solidity ^0.8.20;
 
 import {AccessManaged} from 'aave-v4/dependencies/openzeppelin/AccessManaged.sol';
 import {AuthorityUtils} from 'aave-v4/dependencies/openzeppelin/AuthorityUtils.sol';
+import {WadRayMath} from 'aave-v4/libraries/math/WadRayMath.sol';
 import {AggregatorInterface} from '../../interfaces/AggregatorInterface.sol';
 import {IIssuerModule} from '../../interfaces/IIssuerModule.sol';
 import {IEquityMultiplierAdapter} from '../../interfaces/IEquityMultiplierAdapter.sol';
@@ -15,27 +16,18 @@ import {IEquityMultiplierAdapter} from '../../interfaces/IEquityMultiplierAdapte
  * or by a Council override.
  */
 contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
-  struct Gate {
-    uint256 step;
-    uint256 openedAt;
-    uint256 expiresAt; // 0 when closed
-  }
+  using WadRayMath for uint256;
 
-  struct Hold {
-    uint256 at; // 0 when none
-    uint256 releaseAfter;
-    uint256 k;
-    uint256 heldShare; // 0 until snapshotted
-  }
-
-  uint256 public constant MAX_STEP_CEILING = 0.01e18;
+  // read by the adapter agent
   uint256 public constant MIN_GATE_GAP = 20 days;
   uint256 public constant MAX_GATE_DURATION = 7 days;
-  uint256 public constant MAX_HOLD_DURATION = 4 days;
-  uint256 public constant MIN_HOLD_NOTICE = 24 hours;
-  uint256 public constant RELEASE_BAND = 0.15e18;
-  uint256 public constant RATIO_TOLERANCE = 1e14;
-  uint256 internal constant WAD = 1e18;
+  uint256 public constant MAX_RELEASE_DELAY = 4 days;
+
+  uint256 internal constant MAX_STEP_CEILING = 0.01e18;
+  uint256 internal constant MIN_HOLD_NOTICE = 24 hours;
+  uint256 internal constant RELEASE_BAND = 0.15e18;
+  uint256 internal constant RATIO_TOLERANCE = 1e14;
+  uint256 internal constant WAD = WadRayMath.WAD;
 
   AggregatorInterface public immutable SHARE_FEED;
   IIssuerModule public immutable ISSUER_MODULE;
@@ -65,9 +57,9 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
     DECIMALS = SHARE_FEED.decimals();
     _description = params.description;
 
-    uint256 m = ISSUER_MODULE.multiplier(TOKEN);
+    (uint256 m, bool flag) = ISSUER_MODULE.issuerState(TOKEN);
     if (m == 0) revert InvalidMultiplier();
-    if (ISSUER_MODULE.flagged(TOKEN)) revert IssuerFlagged();
+    if (flag) revert IssuerFlagged();
     _share();
     _setAccepted(m);
   }
@@ -76,8 +68,8 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
   function latestAnswer() external view returns (int256) {
     Hold memory h = scheduledHold;
     uint256 price = _holding(h)
-      ? (_heldShare(h) * storedAccepted) / WAD
-      : (_share() * _gated()) / WAD;
+      ? _heldShare(h).wadMulDown(storedAccepted)
+      : _share().wadMulDown(_gated());
     if (price == 0) revert InvalidSharePrice();
     // forge-lint: disable-next-line(unsafe-typecast)
     return int256(price);
@@ -144,7 +136,7 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
     if (
       k == 0 ||
       releaseAfter < at ||
-      releaseAfter > at + MAX_HOLD_DURATION ||
+      releaseAfter > at + MAX_RELEASE_DELAY ||
       at < block.timestamp ||
       (at < block.timestamp + MIN_HOLD_NOTICE && !_isCouncil(_msgSender()))
     ) revert InvalidHold();
@@ -192,14 +184,16 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
     if (flag) revert IssuerFlagged();
 
     uint256 a = storedAccepted;
-    uint256 expected = (a * h.k) / WAD;
+    uint256 expected = a.wadMulDown(h.k);
     // m may include one dividend step
-    if (m * WAD < expected * (WAD - RATIO_TOLERANCE) || m > expected + (expected * MAX_STEP) / WAD) {
+    if (
+      m * WAD < expected * (WAD - RATIO_TOLERANCE) || m > expected + expected.wadMulDown(MAX_STEP)
+    ) {
       revert MultiplierMismatch(m, expected);
     }
 
-    uint256 heldPrice = (_heldShare(h) * a) / WAD;
-    uint256 newPrice = (_share() * m) / WAD;
+    uint256 heldPrice = _heldShare(h).wadMulDown(a);
+    uint256 newPrice = _share().wadMulDown(m);
     if (_absDiff(newPrice, heldPrice) * WAD > heldPrice * RELEASE_BAND) {
       revert PriceOutsideBand(newPrice, heldPrice);
     }
@@ -228,17 +222,9 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
 
   /// @dev Never reverts: a failing module reads as not ok
   function _readIssuer() internal view returns (bool ok, uint256 m, bool flag) {
-    try ISSUER_MODULE.multiplier(TOKEN) returns (uint256 m_) {
-      m = m_;
-    } catch {
-      return (false, 0, false);
-    }
-    try ISSUER_MODULE.flagged(TOKEN) returns (bool flag_) {
-      flag = flag_;
-    } catch {
-      return (false, 0, false);
-    }
-    ok = m != 0;
+    try ISSUER_MODULE.issuerState(TOKEN) returns (uint256 m_, bool flag_) {
+      (ok, m, flag) = (m_ != 0, m_, flag_);
+    } catch {}
   }
 
   function _share() internal view returns (uint256) {
@@ -274,7 +260,13 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
 
   function _round(uint256 roundId) internal view returns (int256 answer, uint256 updatedAt) {
     // forge-lint: disable-next-line(unsafe-typecast)
-    try SHARE_FEED.getRoundData(uint80(roundId)) returns (uint80, int256 a, uint256, uint256 u, uint80) {
+    try SHARE_FEED.getRoundData(uint80(roundId)) returns (
+      uint80,
+      int256 a,
+      uint256,
+      uint256 u,
+      uint80
+    ) {
       (answer, updatedAt) = (a, u);
     } catch {
       revert HeldShareUnavailable();
@@ -294,7 +286,7 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
   /// @dev m moved outside what a dividend explains: below A or above A × (1 + MAX_STEP)
   function _unexplained(uint256 m) internal view returns (bool) {
     uint256 a = storedAccepted;
-    return m < a || m > a + (a * MAX_STEP) / WAD;
+    return m < a || m > a + a.wadMulDown(MAX_STEP);
   }
 
   /// @dev A, or m if an open gate admits it, expired or not
@@ -305,7 +297,7 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
     if (_holding(scheduledHold)) return a;
 
     (bool ok, uint256 m, bool flag) = _readIssuer();
-    return ok && !flag && m > a && m <= a + (a * g.step) / WAD ? m : a;
+    return ok && !flag && m > a && m <= a + a.wadMulDown(g.step) ? m : a;
   }
 
   /// @dev The Council is whoever can call cancelHold without delay

@@ -85,7 +85,7 @@ contract EquityMultiplierAdapterForkTest is Test {
     assertEq(adapter.latestAnswer(), 23025000000);
 
     _goTo(NVDA_AFTER);
-    assertEq(module.multiplier(NVDA), NVDA_M);
+    assertEq(_m(NVDA), NVDA_M);
     assertEq(adapter.accepted(), NVDA_M);
     assertEq(adapter.storedAccepted(), 1e18);
     assertApproxEqAbs(adapter.latestAnswer(), 23025000000, 1);
@@ -119,7 +119,7 @@ contract EquityMultiplierAdapterForkTest is Test {
   function test_nvda_stepBelowRealRiseKeptOut() public {
     _setUpNvda(5e14);
     _goTo(NVDA_AFTER);
-    assertEq(module.multiplier(NVDA), NVDA_M);
+    assertEq(_m(NVDA), NVDA_M);
     assertEq(adapter.accepted(), 1e18);
 
     _goTo(NVDA_EXPIRED);
@@ -130,7 +130,7 @@ contract EquityMultiplierAdapterForkTest is Test {
   function test_nvda_noGateKeptOut() public {
     _setUpNvda(0);
     _goTo(NVDA_AFTER);
-    assertEq(module.multiplier(NVDA), NVDA_M);
+    assertEq(_m(NVDA), NVDA_M);
     assertEq(adapter.accepted(), 1e18);
   }
 
@@ -138,7 +138,7 @@ contract EquityMultiplierAdapterForkTest is Test {
     _setUpSndk(8e18);
 
     _goTo(SNDK_FLAG_SET);
-    assertTrue(module.flagged(SNDK));
+    assertTrue(_flagged(SNDK));
     assertEq(adapter.latestAnswer(), SNDK_HELD);
     _assertHoldStatus(false, false);
 
@@ -156,7 +156,7 @@ contract EquityMultiplierAdapterForkTest is Test {
     assertEq(heldShare, uint256(SNDK_HELD));
 
     _goTo(SNDK_SPLIT);
-    assertEq(module.multiplier(SNDK), 8e18);
+    assertEq(_m(SNDK), 8e18);
     assertEq(adapter.accepted(), 1e18);
     assertEq(adapter.latestAnswer(), SNDK_HELD);
     assertEq(wrapper.latestAnswer(), 9498012500); // share × A without the hold
@@ -339,5 +339,13 @@ contract EquityMultiplierAdapterForkTest is Test {
     bytes memory out;
     for (; x != 0; x >>= 4) out = bytes.concat(digits[x & 0xf], out);
     return string.concat('0x', string(out));
+  }
+
+  function _m(address asset) internal view returns (uint256 m) {
+    (m, ) = module.issuerState(asset);
+  }
+
+  function _flagged(address asset) internal view returns (bool flagged) {
+    (, flagged) = module.issuerState(asset);
   }
 }

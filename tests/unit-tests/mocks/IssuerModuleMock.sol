@@ -24,14 +24,9 @@ contract IssuerModuleMock is IIssuerModule {
     reverts = reverts_;
   }
 
-  function multiplier(address) external view returns (uint256) {
+  function issuerState(address) external view returns (uint256, bool) {
     require(!reverts, 'MODULE_REVERTS');
-    return _multiplier;
-  }
-
-  function flagged(address) external view returns (bool) {
-    require(!reverts, 'MODULE_REVERTS');
-    return _flagged;
+    return (_multiplier, _flagged);
   }
 
   function staged(address) external pure returns (uint256, uint64) {}

@@ -22,30 +22,19 @@ contract CoinbaseB20IssuerModule is IIssuerModule {
   }
 
   /// @inheritdoc IIssuerModule
-  function multiplier(address token) external view returns (uint256 m) {
-    (m, ) = REGISTRY.getOracleParams(token);
-  }
-
-  /// @inheritdoc IIssuerModule
-  function flagged(address token) external view returns (bool paused) {
-    (, paused) = REGISTRY.getOracleParams(token);
+  function issuerState(address token) external view returns (uint256 m, bool flagged) {
+    return REGISTRY.getOracleParams(token);
   }
 
   /// @inheritdoc IIssuerModule
   function staged(address token) external view returns (uint256, uint64) {
-    (bool ok, uint256 at) = _read(token, IB20Asset.effectiveAt.selector);
-    if (!ok || at <= block.timestamp || at > type(uint64).max) return (0, 0);
-    uint256 m;
-    (ok, m) = _read(token, IB20Asset.newUIMultiplier.selector);
-    // forge-lint: disable-next-line(unsafe-typecast)
-    return ok ? (m, uint64(at)) : (0, 0);
-  }
-
-  /// @dev Low-level read, so a token without the getter returns (false, 0) instead of reverting
-  function _read(address token, bytes4 selector) internal view returns (bool ok, uint256 value) {
-    bytes memory data;
-    (ok, data) = token.staticcall(abi.encodeWithSelector(selector));
-    if (!ok || data.length < 32) return (false, 0);
-    value = abi.decode(data, (uint256));
+    try IB20Asset(token).effectiveAt() returns (uint256 at) {
+      if (at <= block.timestamp || at > type(uint64).max) return (0, 0);
+      try IB20Asset(token).newUIMultiplier() returns (uint256 m) {
+        // forge-lint: disable-next-line(unsafe-typecast)
+        return (m, uint64(at));
+      } catch {}
+    } catch {}
+    return (0, 0);
   }
 }
