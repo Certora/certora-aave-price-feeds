@@ -22,9 +22,9 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
   uint256 public constant MIN_GATE_GAP = 20 days;
   uint256 public constant MAX_GATE_DURATION = 7 days;
   uint256 public constant MAX_RELEASE_DELAY = 4 days;
+  uint256 public constant MIN_HOLD_NOTICE = 24 hours;
 
   uint256 internal constant MAX_STEP_CEILING = 0.01e18;
-  uint256 internal constant MIN_HOLD_NOTICE = 24 hours;
   uint256 internal constant RELEASE_BAND = 0.15e18;
   uint256 internal constant RATIO_TOLERANCE = 1e14;
   uint256 internal constant WAD = WadRayMath.WAD;
