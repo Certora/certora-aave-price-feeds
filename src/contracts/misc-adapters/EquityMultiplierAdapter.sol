@@ -200,6 +200,7 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
 
     _setAccepted(m);
     _endHold(true);
+    _closeGate();
     emit HoldReleased(m);
   }
 

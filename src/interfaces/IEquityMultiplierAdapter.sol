@@ -129,7 +129,7 @@ interface IEquityMultiplierAdapter {
   /// @notice Caches the held share price, the last share round at or before the hold start. Anyone
   function snapshotHold() external;
 
-  /// @notice Ends the hold and saves A = m once the release checks pass. Anyone
+  /// @notice Ends the hold, closes any open gate and saves A = m once the release checks pass. Anyone
   function release() external;
 
   /// @notice Cancels the hold, A unchanged. Council

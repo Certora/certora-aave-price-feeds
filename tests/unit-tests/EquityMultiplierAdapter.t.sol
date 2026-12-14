@@ -227,6 +227,7 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.release();
     assertEq(adapter.storedAccepted(), 1.005e18);
     _assertHoldStatus(false, true);
+    _assertGate(0, T0, 0);
   }
 
   function test_closeGate() public {
