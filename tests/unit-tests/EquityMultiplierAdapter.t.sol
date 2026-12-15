@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity ^0.8.0;
 
-import {Test} from 'forge-std/Test.sol';
+import {Test, Vm} from 'forge-std/Test.sol';
 import {IAccessManaged} from 'aave-v4/dependencies/openzeppelin/IAccessManaged.sol';
 
 import {EquityMultiplierAdapter} from '../../src/contracts/misc-adapters/EquityMultiplierAdapter.sol';
@@ -260,6 +260,92 @@ contract EquityMultiplierAdapterTest is Test {
     _assertGate(0, T0, 0);
   }
 
+  function test_gateClosed_onCloseGate() public {
+    _openGate();
+    module.setMultiplier(1.005e18);
+    vm.recordLogs();
+    vm.prank(agent);
+    adapter.closeGate();
+    _assertGateClosed(1, 1.005e18);
+  }
+
+  function test_gateClosed_onReleaseWithOpenGate() public {
+    _openGate();
+    module.setFlagged(true);
+    vm.prank(agent);
+    adapter.hold();
+    module.setFlagged(false);
+    module.setMultiplier(1.005e18);
+    vm.recordLogs();
+    adapter.release();
+    _assertGateClosed(1, 1.005e18);
+    _assertGate(0, T0, 0);
+
+    vm.prank(agent);
+    vm.expectRevert(IEquityMultiplierAdapter.NoGate.selector);
+    adapter.closeGate();
+  }
+
+  function test_gateClosed_notOnReleaseWithoutGate() public {
+    _splitReady(8e18);
+    vm.recordLogs();
+    adapter.release();
+    _assertGateClosed(0, 0);
+  }
+
+  function test_gateClosed_notOnReleaseAfterGateClosed() public {
+    _openGate();
+    vm.prank(agent);
+    adapter.closeGate();
+    _splitReady(8e18);
+    vm.recordLogs();
+    adapter.release();
+    _assertGateClosed(0, 0);
+  }
+
+  function test_gateClosed_onOverrideReleaseWithOpenGate() public {
+    _openGate();
+    module.setMultiplier(8e18);
+    vm.recordLogs();
+    vm.prank(council);
+    adapter.overrideRelease();
+    _assertGateClosed(1, 8e18);
+    _assertGate(0, T0, 0);
+  }
+
+  function test_gateClosed_onOverrideReleaseWithGateAndHold() public {
+    _openGate();
+    module.setFlagged(true);
+    module.setMultiplier(8e18);
+    vm.prank(agent);
+    adapter.hold();
+    vm.recordLogs();
+    vm.prank(council);
+    adapter.overrideRelease();
+    _assertGateClosed(1, 8e18);
+    _assertGate(0, T0, 0);
+  }
+
+  function test_gateClosed_notOnOverrideReleaseWithoutGate() public {
+    _splitReady(8e18);
+    vm.recordLogs();
+    vm.prank(council);
+    adapter.overrideRelease();
+    _assertGateClosed(0, 0);
+  }
+
+  function test_gateClosed_notOnCancelHold() public {
+    _openGate();
+    module.setFlagged(true);
+    vm.prank(agent);
+    adapter.hold();
+    vm.recordLogs();
+    vm.prank(council);
+    adapter.cancelHold();
+    _assertGateClosed(0, 0);
+    _assertGate(MAX_STEP, T0, T0 + 1 days);
+  }
+
   function test_fuzz_acceptedBoundedByStep(uint256 a, uint256 m, uint256 step) public {
     a = bound(a, 1, 1e30);
     m = bound(m, 0, 2e30);
@@ -484,6 +570,41 @@ contract EquityMultiplierAdapterTest is Test {
     assertEq(adapter.storedAccepted(), 8e18 + 8e16);
   }
 
+  function test_release_blockedWhileShareNotSplit() public {
+    _splitReady(1.25e18); // 5-for-4, the smallest split error the band has to stop
+    feed.setLatestAnswer(SHARE);
+    vm.expectRevert(
+      abi.encodeWithSelector(
+        IEquityMultiplierAdapter.PriceOutsideBand.selector,
+        (uint256(SHARE) * 5) / 4,
+        uint256(SHARE)
+      )
+    );
+    adapter.release();
+    assertEq(adapter.latestAnswer(), SHARE);
+    _assertHoldStatus(true, false);
+
+    feed.setLatestAnswer((SHARE * 4) / 5);
+    adapter.release();
+    assertEq(adapter.storedAccepted(), 1.25e18);
+    assertEq(adapter.latestAnswer(), SHARE);
+  }
+
+  function test_release_fallOutsideBandWaitsForCouncil() public {
+    _splitReady(8e18);
+    int256 fallen = (SHARE * 849) / 8000; // 15.1% below the held price
+    feed.setLatestAnswer(fallen);
+    vm.expectPartialRevert(IEquityMultiplierAdapter.PriceOutsideBand.selector);
+    adapter.release();
+    assertEq(adapter.latestAnswer(), SHARE);
+
+    vm.prank(council);
+    adapter.overrideRelease();
+    assertEq(adapter.storedAccepted(), 8e18);
+    assertEq(adapter.latestAnswer(), fallen * 8);
+    _assertHoldStatus(false, true);
+  }
+
   function test_fuzz_releaseAcrossK(uint256 k, int256 noiseBps) public {
     k = bound(k, WAD / 50, 50 * WAD);
     noiseBps = bound(noiseBps, -1490, 1490);
@@ -618,6 +739,19 @@ contract EquityMultiplierAdapterTest is Test {
     vm.expectRevert(
       abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, caller)
     );
+  }
+
+  /// @dev GateClosed events since vm.recordLogs
+  function _assertGateClosed(uint256 count, uint256 accepted) internal view {
+    Vm.Log[] memory logs = vm.getRecordedLogs();
+    uint256 found;
+    for (uint256 i; i < logs.length; ++i) {
+      if (logs[i].topics[0] != IEquityMultiplierAdapter.GateClosed.selector) continue;
+      ++found;
+      assertEq(logs[i].emitter, address(adapter));
+      assertEq(abi.decode(logs[i].data, (uint256)), accepted);
+    }
+    assertEq(found, count, 'GateClosed count');
   }
 
   function _assertGate(uint256 step, uint256 openedAt, uint256 expiresAt) internal view {

@@ -125,8 +125,7 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
 
     uint256 m = _gated();
     if (m != storedAccepted) _setAccepted(m);
-    _closeGate();
-    emit GateClosed(m);
+    _closeGate(m);
   }
 
   /// @inheritdoc IEquityMultiplierAdapter
@@ -200,7 +199,7 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
 
     _setAccepted(m);
     _endHold(true);
-    _closeGate();
+    _closeGate(m);
     emit HoldReleased(m);
   }
 
@@ -218,7 +217,7 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
 
     _setAccepted(m);
     if (scheduledHold.at != 0) _endHold(true);
-    _closeGate();
+    _closeGate(m);
   }
 
   /// @dev Never reverts: a failing module reads as not ok
@@ -321,9 +320,12 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
     _lastHoldReleased = released;
   }
 
-  function _closeGate() internal {
+  /// @dev No-op without an open gate
+  function _closeGate(uint256 accepted_) internal {
+    if (gate.expiresAt == 0) return;
     gate.expiresAt = 0;
     gate.step = 0;
+    emit GateClosed(accepted_);
   }
 
   function _setAccepted(uint256 m) internal {
