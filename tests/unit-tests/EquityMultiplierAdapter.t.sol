@@ -203,16 +203,109 @@ contract EquityMultiplierAdapterTest is Test {
     assertEq(adapter.latestAnswer(), (SHARE * 1005) / 1000);
   }
 
-  function test_gateAndHoldNeverOverlap() public {
+  function test_gateWhileHoldScheduled() public {
     _openGate();
+    uint256 at = _scheduleHold(8e18);
     vm.startPrank(council);
-    vm.expectRevert(IEquityMultiplierAdapter.GateAlreadyOpen.selector);
-    adapter.scheduleHold(uint64(block.timestamp), uint64(block.timestamp), WAD);
     adapter.closeGate();
-    adapter.scheduleHold(uint64(block.timestamp + 1 days), uint64(block.timestamp + 1 days), WAD);
-    vm.expectRevert(IEquityMultiplierAdapter.HoldAlreadyScheduled.selector);
+    adapter.openGate(MAX_STEP, uint64(block.timestamp + 1 days));
+
+    vm.warp(at);
+    vm.expectRevert(IEquityMultiplierAdapter.HoldInForce.selector);
+    adapter.closeGate();
+    adapter.cancelHold();
+    adapter.closeGate();
+    adapter.scheduleHold(uint64(block.timestamp), uint64(block.timestamp), WAD);
+    vm.expectRevert(IEquityMultiplierAdapter.HoldInForce.selector);
     adapter.openGate(MAX_STEP, uint64(block.timestamp + 1 days));
     vm.stopPrank();
+  }
+
+  function test_gateOutlastsHold_releaseTakesDividend() public {
+    uint256 at = _scheduleHold(8e18);
+    vm.prank(agent);
+    adapter.openGate(0.005e18, uint64(block.timestamp + 1 days));
+    vm.warp(at + 8 hours);
+    // expired, but closing it now would drop the dividend
+    vm.expectRevert(IEquityMultiplierAdapter.HoldInForce.selector);
+    adapter.closeGate();
+
+    feed.setLatestAnswer(SHARE / 8);
+    module.setMultiplier(8.04e18 + 1);
+    vm.expectPartialRevert(IEquityMultiplierAdapter.MultiplierMismatch.selector);
+    adapter.release();
+    module.setMultiplier(8.04e18);
+    adapter.release();
+    assertEq(adapter.storedAccepted(), 8.04e18);
+    _assertGate(0, T0, 0);
+  }
+
+  function test_release_unscheduledHoldKeepsA() public {
+    module.setFlagged(true);
+    vm.prank(agent);
+    adapter.hold();
+    module.setFlagged(false);
+
+    // no gate: a flag cycle can't move A
+    module.setMultiplier(WAD + 1);
+    vm.expectPartialRevert(IEquityMultiplierAdapter.MultiplierMismatch.selector);
+    adapter.release();
+    module.setMultiplier(WAD);
+    adapter.release();
+    assertEq(adapter.storedAccepted(), WAD);
+    _assertHolding(false);
+  }
+
+  function test_release_smallSplitNeedsCouncil() public {
+    uint256[4] memory small = [uint256(1.1e18), 1.25e18, 0.75e18, 1.3e18 - 1];
+    for (uint256 i; i < small.length; ++i) {
+      _splitReady(small[i]);
+      vm.expectRevert(IEquityMultiplierAdapter.SplitNeedsCouncil.selector);
+      adapter.release();
+      vm.prank(council);
+      adapter.overrideRelease();
+      assertEq(adapter.storedAccepted(), small[i]);
+      _resetA();
+    }
+    uint256[2] memory edges = [uint256(1.3e18), 0.7e18];
+    for (uint256 i; i < edges.length; ++i) {
+      _splitReady(edges[i]);
+      adapter.release();
+      assertEq(adapter.storedAccepted(), edges[i]);
+      _resetA();
+    }
+  }
+
+  function test_checks_matchActions() public {
+    vm.startPrank(agent);
+    vm.expectRevert(IEquityMultiplierAdapter.InvalidGate.selector);
+    adapter.checkOpenGate(0, uint64(block.timestamp + 1 days));
+    adapter.checkOpenGate(MAX_STEP, uint64(block.timestamp + 1 days));
+    vm.expectRevert(IEquityMultiplierAdapter.NoGate.selector);
+    adapter.checkCloseGate();
+    vm.expectRevert(IEquityMultiplierAdapter.InvalidHold.selector);
+    adapter.checkScheduleHold(uint64(block.timestamp), uint64(block.timestamp), WAD);
+    vm.expectRevert(IEquityMultiplierAdapter.HoldNotTriggered.selector);
+    adapter.checkHold();
+    vm.stopPrank();
+    // the Council may schedule without notice
+    vm.prank(council);
+    adapter.checkScheduleHold(uint64(block.timestamp), uint64(block.timestamp), WAD);
+
+    uint256 at = _scheduleHold(8e18);
+    vm.expectRevert(IEquityMultiplierAdapter.TooEarly.selector);
+    adapter.checkSnapshotHold();
+    vm.expectRevert(IEquityMultiplierAdapter.TooEarly.selector);
+    adapter.checkRelease();
+
+    feed.pushRound(245e8, at);
+    vm.warp(at + 8 hours);
+    assertEq(adapter.checkSnapshotHold(), 245e8);
+    module.setMultiplier(8e18);
+    feed.setLatestAnswer(245e8 / 8);
+    assertEq(adapter.checkRelease(), 8e18);
+    adapter.release();
+    assertEq(adapter.storedAccepted(), 8e18);
   }
 
   function test_holdInsideGate_releasesWithDividend() public {
@@ -226,7 +319,7 @@ contract EquityMultiplierAdapterTest is Test {
     assertEq(adapter.latestAnswer(), SHARE);
     adapter.release();
     assertEq(adapter.storedAccepted(), 1.005e18);
-    _assertHoldStatus(false, true);
+    _assertHolding(false);
     _assertGate(0, T0, 0);
   }
 
@@ -372,6 +465,8 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.scheduleHold(now_, now_ + 4 days + 1, WAD);
     vm.expectRevert(IEquityMultiplierAdapter.InvalidHold.selector);
     adapter.scheduleHold(now_, now_, 0);
+    vm.expectRevert(IEquityMultiplierAdapter.InvalidHold.selector);
+    adapter.scheduleHold(now_ + 3 days + 1, now_ + 3 days + 1, WAD);
     vm.stopPrank();
 
     uint64 at = now_ + 24 hours;
@@ -383,7 +478,7 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.scheduleHold(at, at + 4 days, 8e18);
     vm.stopPrank();
     _assertHold(at, at + 4 days, 8e18, 0);
-    _assertHoldStatus(false, false);
+    _assertHolding(false);
 
     vm.startPrank(council);
     vm.expectRevert(IEquityMultiplierAdapter.HoldAlreadyScheduled.selector);
@@ -391,7 +486,7 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.cancelHold();
     adapter.scheduleHold(now_, now_, WAD);
     vm.stopPrank();
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
   }
 
   function test_heldPrice() public {
@@ -405,7 +500,7 @@ contract EquityMultiplierAdapterTest is Test {
     feed.pushRound(30e8, at + 1);
     vm.warp(at + 1 hours);
     module.setMultiplier(8e18);
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
     assertEq(adapter.latestAnswer(), 245e8);
 
     vm.expectEmit(address(adapter));
@@ -492,7 +587,7 @@ contract EquityMultiplierAdapterTest is Test {
     vm.prank(agent);
     adapter.hold();
     _assertHold(T0, T0, WAD, uint256(SHARE));
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
 
     feed.setLatestAnswer(30e8);
     assertEq(adapter.latestAnswer(), SHARE);
@@ -509,19 +604,19 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.release();
     assertEq(adapter.storedAccepted(), 8e18);
     assertEq(adapter.latestAnswer(), SHARE);
-    _assertHoldStatus(false, true);
+    _assertHolding(false);
   }
 
   function test_nextHoldKeepsReleasedUntilItStarts() public {
     _splitReady(8e18);
     adapter.release();
     uint256 at = _scheduleHold(2e18);
-    _assertHoldStatus(false, true);
+    _assertHolding(false);
     vm.warp(at);
-    _assertHoldStatus(true, true);
+    _assertHolding(true);
     vm.prank(council);
     adapter.cancelHold();
-    _assertHoldStatus(false, false);
+    _assertHolding(false);
   }
 
   function test_release_reverseSplit() public {
@@ -561,33 +656,33 @@ contract EquityMultiplierAdapterTest is Test {
     vm.expectPartialRevert(IEquityMultiplierAdapter.MultiplierMismatch.selector);
     adapter.release();
 
-    module.setMultiplier(8e18 + 8e16 + 1); // just over one step above A × k
+    module.setMultiplier(8e18 + 1); // above A × k with no gate open
     vm.expectPartialRevert(IEquityMultiplierAdapter.MultiplierMismatch.selector);
     adapter.release();
 
-    module.setMultiplier(8e18 + 8e16);
+    module.setMultiplier(8e18 - 8e14); // 1 bp below A × k
     adapter.release();
-    assertEq(adapter.storedAccepted(), 8e18 + 8e16);
+    assertEq(adapter.storedAccepted(), 8e18 - 8e14);
   }
 
   function test_release_blockedWhileShareNotSplit() public {
-    _splitReady(1.25e18); // 5-for-4, the smallest split error the band has to stop
+    _splitReady(1.3e18); // the smallest split error the band has to stop, smaller k needs the Council
     feed.setLatestAnswer(SHARE);
     vm.expectRevert(
       abi.encodeWithSelector(
         IEquityMultiplierAdapter.PriceOutsideBand.selector,
-        (uint256(SHARE) * 5) / 4,
+        (uint256(SHARE) * 13) / 10,
         uint256(SHARE)
       )
     );
     adapter.release();
     assertEq(adapter.latestAnswer(), SHARE);
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
 
-    feed.setLatestAnswer((SHARE * 4) / 5);
+    feed.setLatestAnswer((SHARE * 10) / 13);
     adapter.release();
-    assertEq(adapter.storedAccepted(), 1.25e18);
-    assertEq(adapter.latestAnswer(), SHARE);
+    assertEq(adapter.storedAccepted(), 1.3e18);
+    assertApproxEqAbs(adapter.latestAnswer(), SHARE, 1);
   }
 
   function test_release_fallOutsideBandWaitsForCouncil() public {
@@ -602,11 +697,12 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.overrideRelease();
     assertEq(adapter.storedAccepted(), 8e18);
     assertEq(adapter.latestAnswer(), fallen * 8);
-    _assertHoldStatus(false, true);
+    _assertHolding(false);
   }
 
   function test_fuzz_releaseAcrossK(uint256 k, int256 noiseBps) public {
     k = bound(k, WAD / 50, 50 * WAD);
+    vm.assume(k <= 0.7e18 || k >= 1.3e18);
     noiseBps = bound(noiseBps, -1490, 1490);
     _splitReady(k);
     feed.setLatestAnswer((SHARE * int256(WAD) * (10_000 + noiseBps)) / (int256(k) * 10_000));
@@ -632,7 +728,7 @@ contract EquityMultiplierAdapterTest is Test {
     module.setMultiplier(0.1e18); // an unannounced reverse split
     vm.prank(agent);
     adapter.hold();
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
   }
 
   function test_hold_startsScheduledHoldEarly() public {
@@ -655,11 +751,11 @@ contract EquityMultiplierAdapterTest is Test {
     vm.warp(at + 30 days);
     module.setMultiplier(8e18);
     feed.setLatestAnswer(SHARE / 8);
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
     assertEq(adapter.latestAnswer(), SHARE);
     adapter.release();
     assertEq(adapter.storedAccepted(), 8e18);
-    _assertHoldStatus(false, true);
+    _assertHolding(false);
   }
 
   function test_cancelHold() public {
@@ -674,7 +770,7 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.cancelHold();
     assertEq(adapter.storedAccepted(), WAD);
     _assertHold(0, 0, 0, 0);
-    _assertHoldStatus(false, false);
+    _assertHolding(false);
   }
 
   function test_overrideRelease() public {
@@ -694,7 +790,7 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.overrideRelease();
     assertEq(adapter.storedAccepted(), 8e18);
     assertEq(adapter.latestAnswer(), SHARE * 8);
-    _assertHoldStatus(false, true);
+    _assertHolding(false);
     _assertGate(0, T0, 0);
   }
 
@@ -725,6 +821,14 @@ contract EquityMultiplierAdapterTest is Test {
     at = block.timestamp + 1 days;
     vm.prank(agent);
     adapter.scheduleHold(uint64(at), uint64(at + 8 hours), k);
+  }
+
+  /// @dev Back to A = 1 with the share price at SHARE
+  function _resetA() internal {
+    module.setMultiplier(WAD);
+    feed.setLatestAnswer(SHARE);
+    vm.prank(council);
+    adapter.overrideRelease();
   }
 
   /// @dev At the release time with m = A × k and the share price ÷ k
@@ -769,10 +873,8 @@ contract EquityMultiplierAdapterTest is Test {
     assertEq(abi.encode(a, r, k_, h), abi.encode(at, releaseAfter, k, heldShare));
   }
 
-  function _assertHoldStatus(bool holding, bool released) internal view {
-    (bool h, bool r) = adapter.holdStatus();
-    assertEq(h, holding, 'holding');
-    assertEq(r, released, 'released');
+  function _assertHolding(bool holding) internal view {
+    assertEq(adapter.holding(), holding, 'holding');
   }
 }
 // forge-lint: disable-end(unsafe-typecast)

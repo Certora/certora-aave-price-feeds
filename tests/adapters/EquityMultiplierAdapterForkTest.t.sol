@@ -140,7 +140,7 @@ contract EquityMultiplierAdapterForkTest is Test {
     _goTo(SNDK_FLAG_SET);
     assertTrue(_flagged(SNDK));
     assertEq(adapter.latestAnswer(), SNDK_HELD);
-    _assertHoldStatus(false, false);
+    _assertHolding(false);
 
     _goTo(SNDK_STAGED);
     (uint256 stagedM, uint64 stagedAt) = module.staged(SNDK);
@@ -148,7 +148,7 @@ contract EquityMultiplierAdapterForkTest is Test {
     assertEq(stagedAt, SNDK_EFFECTIVE_AT);
 
     _goTo(SNDK_HOLD_START);
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
     vm.prank(stranger);
     adapter.snapshotHold();
     (, , , uint256 heldShare) = adapter.scheduledHold();
@@ -177,7 +177,7 @@ contract EquityMultiplierAdapterForkTest is Test {
     adapter.release();
     assertEq(adapter.storedAccepted(), 8e18);
     assertEq(adapter.latestAnswer(), SNDK_HELD);
-    _assertHoldStatus(false, true);
+    _assertHolding(false);
 
     _goTo(SNDK_NEXT_ROUND);
     assertApproxEqAbs(adapter.latestAnswer(), 70921999992, 8);
@@ -189,7 +189,7 @@ contract EquityMultiplierAdapterForkTest is Test {
     adapter.snapshotHold();
 
     _goTo(SNDK_FLAG_CLEARED);
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
     _expectMismatchThenOverride(4e18);
   }
 
@@ -215,7 +215,7 @@ contract EquityMultiplierAdapterForkTest is Test {
     _goTo(SNDK_FLAG_SET);
     vm.prank(agent);
     adapter.hold();
-    _assertHoldStatus(true, false);
+    _assertHolding(true);
     (, , uint256 k, uint256 heldShare) = adapter.scheduledHold();
     assertEq(k, 1e18);
     // forge-lint: disable-next-line(unsafe-typecast)
@@ -324,13 +324,11 @@ contract EquityMultiplierAdapterForkTest is Test {
     adapter.overrideRelease();
     assertEq(adapter.storedAccepted(), 8e18);
     assertEq(adapter.latestAnswer(), SNDK_HELD);
-    _assertHoldStatus(false, true);
+    _assertHolding(false);
   }
 
-  function _assertHoldStatus(bool holding, bool released) internal view {
-    (bool h, bool r) = adapter.holdStatus();
-    assertEq(h, holding, 'holding');
-    assertEq(r, released, 'released');
+  function _assertHolding(bool holding) internal view {
+    assertEq(adapter.holding(), holding, 'holding');
   }
 
   /// @dev JSON-RPC quantity: hex without leading zeros
