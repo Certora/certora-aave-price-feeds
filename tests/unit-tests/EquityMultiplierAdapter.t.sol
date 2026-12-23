@@ -596,6 +596,20 @@ contract EquityMultiplierAdapterTest is Test {
     adapter.hold();
   }
 
+  function test_checkHold_revertsWhenShareFeedFails() public {
+    module.setFlagged(true);
+    adapter.checkHold();
+
+    feed.setLatestAnswer(0);
+    vm.expectRevert(IEquityMultiplierAdapter.InvalidSharePrice.selector);
+    adapter.checkHold();
+
+    feed.setLatestAnswer(SHARE);
+    vm.mockCallRevert(address(feed), abi.encodeWithSelector(feed.latestAnswer.selector), '');
+    vm.expectRevert();
+    adapter.checkHold();
+  }
+
   function test_release_forwardSplit() public {
     _splitReady(8e18);
     vm.expectEmit(address(adapter));

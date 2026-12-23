@@ -164,6 +164,7 @@ contract EquityMultiplierAdapter is AccessManaged, IEquityMultiplierAdapter {
     if (_holding(scheduledHold)) revert HoldAlreadyScheduled();
     (bool ok, uint256 m, bool flag) = _readIssuer();
     if (!ok || !(flag || _unexplained(m))) revert HoldNotTriggered();
+    _share();
   }
 
   /// @inheritdoc IEquityMultiplierAdapter
